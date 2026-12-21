@@ -4543,6 +4543,19 @@ SERUM_API Serum_Frame_Struc* Serum_Load(const char* const altcolorpath,
   pathbuf += '/';
 
   Log("Searching colorization file for %s in %s", romname, pathbuf.c_str());
+
+  // ---- 4kpDebug Serum_Load probe (SERUM_DEBUG_LOAD_PROBE=1) ----
+  const bool g_debugLoadProbe = IsEnvFlagEnabled("SERUM_DEBUG_LOAD_PROBE");
+  if (g_debugLoadProbe) {
+    Log("[Serum_Load probe] enter altcolorpath='%s' romname='%s' flags=0x%02x realMachine=%d pathbuf='%s' dirExists=%d",
+        altcolorpath ? altcolorpath : "(null)",
+        romname ? romname : "(null)",
+        (unsigned)flags,
+        realMachine ? 1 : 0,
+        pathbuf.c_str(),
+        std::filesystem::exists(pathbuf) ? 1 : 0);
+  }
+  // ---- end probe ----
   double csvUpdateMs = 0.0;
   double cromcLoadMs = 0.0;
   double rawLoadMs = 0.0;
@@ -4582,6 +4595,10 @@ SERUM_API Serum_Frame_Struc* Serum_Load(const char* const altcolorpath,
           find_case_insensitive_file(pathbuf, std::string(romname) + ".cROMc");
 
       if (pFoundFile) {
+        if (g_debugLoadProbe) {
+          Log("[Serum_Load probe] non-real-machine: .cROMc found '%s' -> .cRZ/.cROM lookup will be skipped (delete or use skip-cromc.txt to force raw load)",
+              pFoundFile->c_str());
+        }
         Log("Found %s", pFoundFile->c_str());
         NoteStartupRssSample("before-cromc-load");
         const auto stageStart = g_profileLoadTimes
@@ -4652,6 +4669,10 @@ SERUM_API Serum_Frame_Struc* Serum_Load(const char* const altcolorpath,
     pFoundFile =
         find_case_insensitive_file(pathbuf, std::string(romname) + ".cROMc");
     if (pFoundFile) {
+      if (g_debugLoadProbe) {
+        Log("[Serum_Load probe] real-machine: .cROMc found '%s' (real-machine mode rejects .cRZ/.cROM by design)",
+            pFoundFile->c_str());
+      }
       Log("Found %s", pFoundFile->c_str());
       NoteStartupRssSample("before-cromc-load");
       const auto stageStart = g_profileLoadTimes
@@ -4688,8 +4709,22 @@ SERUM_API Serum_Frame_Struc* Serum_Load(const char* const altcolorpath,
       pFoundFile =
           find_case_insensitive_file(pathbuf, std::string(romname) + ".cRZ");
     if (!pFoundFile) {
+      if (g_debugLoadProbe) {
+        Log("[Serum_Load probe] no .cROM and no .cRZ found in '%s' for rom '%s' -> Serum disabled",
+            pathbuf.c_str(), romname);
+      }
       enabled = false;
       return NULL;
+    }
+    if (g_debugLoadProbe) {
+      const char* dotExt = strrchr(pFoundFile->c_str(), '.');
+      const bool isCRom = dotExt && strcasecmp(dotExt, ".cROM") == 0;
+      const bool isCRz = dotExt && strcasecmp(dotExt, ".cRZ") == 0;
+      Log("[Serum_Load probe] raw-load picked '%s' (ext=%s)%s",
+          pFoundFile->c_str(),
+          dotExt ? dotExt : "(none)",
+          isCRom ? "  NOTE: .cROM took precedence; any sibling .cRZ will be ignored"
+                 : (isCRz ? "  (.cRZ selected)" : ""));
     }
     Log("Found %s", pFoundFile->c_str());
     NoteStartupRssSample("before-crom-load");
