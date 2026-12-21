@@ -42,6 +42,16 @@
 #include <unistd.h>
 #endif
 
+#if defined(__linux__) && !defined(__ANDROID__)
+// the legacy colorization converter, see FindLegacyConverter()
+#include <dlfcn.h>
+#include <poll.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
+extern char** environ;
+#endif
+
 #if defined(_WIN32) || defined(_WIN64)
 #define strcasecmp _stricmp
 #ifndef NOMINMAX
@@ -4405,6 +4415,121 @@ static Serum_Frame_Struc* FinishV2Load() {
   return &mySerum;
 }
 
+// ---- Legacy colorization converter (Linux hosts that ship one) ----
+//
+// This libserum loads a Serum v2 .cROMc and nothing else. A host that still has
+// Serum v1 colorizations, or colorizations that are only there as a .cROM or
+// .cRZ, can put a converter program beside this library: when Serum_Load()
+// finds nothing it can load but such a file is in the ROM's folder, it runs
+//
+//     <converter> <altcolorpath> <romname>
+//
+// once, logs what the program prints, and loads again. The program is expected
+// to leave a Serum v2 <romname>.cROMc in the folder and exit 0, or to exit
+// non-zero and change nothing. It is "serumconv" in the folder this library was
+// loaded from, or the path in the environment variable SERUM_LEGACY_CONVERTER
+// (empty: none). Without such a program nothing here does anything.
+#if defined(__linux__) && !defined(__ANDROID__)
+#define SERUM_LEGACY_CONVERTER 1
+
+static std::string FindLegacyConverter() {
+  std::string path;
+  if (const char* env = std::getenv("SERUM_LEGACY_CONVERTER")) {
+    path = env;
+  } else {
+    Dl_info info{};
+    if (dladdr((void*)&FindLegacyConverter, &info) && info.dli_fname) {
+      path = info.dli_fname;
+      const size_t slash = path.find_last_of('/');
+      path = (slash == std::string::npos ? std::string(".")
+                                         : path.substr(0, slash)) +
+             "/serumconv";
+    }
+  }
+  if (path.empty() || access(path.c_str(), X_OK) != 0) return "";
+  return path;
+}
+
+// Runs the converter and waits for it. true: it may have made a .cROMc (it
+// exited 0, or its exit status could not be read because the host reaps its
+// own children); false: it said it made none, or could not be run.
+static bool RunLegacyConverter(const std::string& converter,
+                               const char* const altcolorpath,
+                               const char* const romname) {
+  // Long enough for the largest colorizations on a slow drive; a converter
+  // that never ends must not hold a table's start for ever.
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(180);
+  int fds[2];
+  if (pipe(fds) != 0) return false;
+  posix_spawn_file_actions_t actions;
+  posix_spawnattr_t attr;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawnattr_init(&attr);
+  posix_spawn_file_actions_adddup2(&actions, fds[1], STDOUT_FILENO);
+  posix_spawn_file_actions_adddup2(&actions, fds[1], STDERR_FILENO);
+  posix_spawn_file_actions_addclose(&actions, fds[0]);
+  posix_spawn_file_actions_addclose(&actions, fds[1]);
+  // a process group of its own, so that a helper it starts ends with it
+  posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+  posix_spawnattr_setpgroup(&attr, 0);
+  const char* const argv[] = {converter.c_str(), altcolorpath, romname,
+                              nullptr};
+  pid_t pid = -1;
+  const int spawned = posix_spawn(&pid, converter.c_str(), &actions, &attr,
+                                  const_cast<char* const*>(argv), environ);
+  posix_spawn_file_actions_destroy(&actions);
+  posix_spawnattr_destroy(&attr);
+  close(fds[1]);
+  if (spawned != 0) {
+    close(fds[0]);
+    Log("Legacy converter %s could not be started: %s", converter.c_str(),
+        strerror(spawned));
+    return false;
+  }
+  Log("Running legacy converter %s for %s", converter.c_str(), romname);
+
+  std::string pending;
+  bool timedOut = false;
+  for (;;) {
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+        deadline - std::chrono::steady_clock::now());
+    if (left.count() <= 0) {
+      timedOut = true;
+      break;
+    }
+    pollfd pfd{fds[0], POLLIN, 0};
+    const int ready =
+        poll(&pfd, 1, (int)std::min<long long>(left.count(), 1000));
+    if (ready < 0 && errno != EINTR) break;
+    if (ready <= 0) continue;
+    char buf[1024];
+    const ssize_t n = read(fds[0], buf, sizeof(buf));
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) break;  // the converter and its helpers closed the pipe
+    pending.append(buf, (size_t)n);
+    size_t eol;
+    while ((eol = pending.find('\n')) != std::string::npos) {
+      Log("%s", pending.substr(0, eol).c_str());
+      pending.erase(0, eol + 1);
+    }
+  }
+  close(fds[0]);
+  if (!pending.empty()) Log("%s", pending.c_str());
+  if (timedOut) {
+    Log("Legacy converter did not end in 180 seconds: stopped");
+    kill(-pid, SIGKILL);
+  }
+  int status = 0;
+  pid_t waited;
+  while ((waited = waitpid(pid, &status, 0)) < 0 && errno == EINTR) {
+  }
+  if (timedOut) return false;
+  if (waited != pid) return true;  // reaped by the host: try the load
+  return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+#endif
+
 // Parts of the load sequence shared by Serum_Load() and
 // Serum_LoadFromSource(), defined after them.
 static void BeginColorizationLoad();
@@ -4512,6 +4637,31 @@ SERUM_API Serum_Frame_Struc* Serum_Load(const char* const altcolorpath,
       Log("[Serum_Load probe] no %s.cROMc in '%s' -> Serum disabled", romname,
           pathbuf.c_str());
     }
+#ifdef SERUM_LEGACY_CONVERTER
+    // One try with the host's converter, when there is one and the folder
+    // holds something it could read (see FindLegacyConverter() above).
+    static bool converting = false;  // under g_serumApiMutex
+    if (!realMachine && !converting) {
+      bool legacyFile = pFoundFile.has_value();
+      for (const char* extension : {".cROM", ".cRZ"}) {
+        legacyFile = legacyFile ||
+                     find_case_insensitive_file(
+                         pathbuf, std::string(romname) + extension)
+                         .has_value();
+      }
+      const std::string converter =
+          legacyFile ? FindLegacyConverter() : std::string();
+      if (!converter.empty()) {
+        converting = true;
+        const bool made = RunLegacyConverter(converter, altcolorpath, romname);
+        Serum_Frame_Struc* converted =
+            made ? Serum_Load(altcolorpath, romname, flags) : NULL;
+        converting = false;
+        if (converted) return converted;
+        if (made) Serum_free();
+      }
+    }
+#endif
     if (realMachine) {
       Log("Real-machine mode supports only .cROMc loads for %s", romname);
       enabled = false;

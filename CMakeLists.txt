@@ -227,7 +227,7 @@ if(BUILD_SHARED)
    target_include_directories(serum_shared PUBLIC ${SERUM_INCLUDE_DIRS})
    target_include_directories(serum_shared PRIVATE ${SERUM_ACCEL_INCLUDE_DIRS})
    target_compile_definitions(serum_shared PRIVATE ${SERUM_ACCEL_COMPILE_DEFINITIONS})
-   target_link_libraries(serum_shared PRIVATE ${SERUM_ACCEL_LINK_LIBRARIES})
+   target_link_libraries(serum_shared PRIVATE ${SERUM_ACCEL_LINK_LIBRARIES} ${CMAKE_DL_LIBS})
 
    if((PLATFORM STREQUAL "win" OR PLATFORM STREQUAL "win-mingw") AND ARCH STREQUAL "x64")
       set(SERUM_OUTPUT_NAME "serum64")
@@ -323,7 +323,7 @@ if(BUILD_STATIC)
    target_include_directories(serum_static PUBLIC ${SERUM_INCLUDE_DIRS})
    target_include_directories(serum_static PRIVATE ${SERUM_ACCEL_INCLUDE_DIRS})
    target_compile_definitions(serum_static PRIVATE ${SERUM_ACCEL_COMPILE_DEFINITIONS})
-   target_link_libraries(serum_static PUBLIC ${SERUM_ACCEL_LINK_LIBRARIES})
+   target_link_libraries(serum_static PUBLIC ${SERUM_ACCEL_LINK_LIBRARIES} ${CMAKE_DL_LIBS})
 
    if(PLATFORM STREQUAL "win" OR PLATFORM STREQUAL "win-mingw")
       set_target_properties(serum_static PROPERTIES
