@@ -4439,6 +4439,17 @@ SERUM_API Serum_Frame_Struc* Serum_Load(const char* const altcolorpath,
   pathbuf += '/';
 
   Log("Searching colorization file for %s in %s", romname, pathbuf.c_str());
+
+  // Load probe (SERUM_DEBUG_LOAD_PROBE=1): what Serum_Load() was given and
+  // whether the folder is there, for a colorization that "is not found".
+  const bool debugLoadProbe = IsEnvFlagEnabled("SERUM_DEBUG_LOAD_PROBE");
+  if (debugLoadProbe) {
+    Log("[Serum_Load probe] enter altcolorpath='%s' romname='%s' flags=0x%02x "
+        "realMachine=%d pathbuf='%s' dirExists=%d",
+        altcolorpath ? altcolorpath : "(null)", romname ? romname : "(null)",
+        (unsigned)flags, realMachine ? 1 : 0, pathbuf.c_str(),
+        std::filesystem::exists(pathbuf) ? 1 : 0);
+  }
   double cromcLoadMs = 0.0;
 
   RequestBothPlanesByDefault(forceLoadFlags, loadFlags, runtimeFlags);
@@ -4497,6 +4508,10 @@ SERUM_API Serum_Frame_Struc* Serum_Load(const char* const altcolorpath,
   }
 
   if (!result) {
+    if (debugLoadProbe && !pFoundFile) {
+      Log("[Serum_Load probe] no %s.cROMc in '%s' -> Serum disabled", romname,
+          pathbuf.c_str());
+    }
     if (realMachine) {
       Log("Real-machine mode supports only .cROMc loads for %s", romname);
       enabled = false;
